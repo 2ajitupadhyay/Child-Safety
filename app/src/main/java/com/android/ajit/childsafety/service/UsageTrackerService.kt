@@ -131,26 +131,125 @@ class UsageTrackerService : Service() {
         manager?.notify(categoryName.hashCode(), notification)
     }
 
+    private var currentTopPackage: String? = null
+    private var lastQueryTime: Long = 0L
+
     private fun getTopPackage(): String? {
         val time = System.currentTimeMillis()
-        val events = usageStatsManager.queryEvents(time - 1000 * 60, time)
-        var topPackage: String? = null
+        if (lastQueryTime == 0L) {
+            lastQueryTime = time - 1000 * 60 * 60
+        }
+
+        val events = usageStatsManager.queryEvents(lastQueryTime, time)
         val event = UsageEvents.Event()
+        
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                topPackage = event.packageName
+                currentTopPackage = event.packageName
+            } else if (event.eventType == 16 || event.eventType == 26) { 
+                // SCREEN_NON_INTERACTIVE or DEVICE_SHUTDOWN
+                currentTopPackage = null
             }
         }
-        return topPackage
+        
+        lastQueryTime = time
+        return currentTopPackage
     }
 
+    private var overlayView: android.view.View? = null
+
     private fun launchBlockingActivity(categoryName: String) {
-        val intent = Intent(this, BlockingActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-            putExtra("CATEGORY_NAME", categoryName)
+        // Now using WindowManager Overlay explicitly to bypass Activity limitations
+        if (overlayView != null) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !android.provider.Settings.canDrawOverlays(this)) return
+
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        
+        val params = android.view.WindowManager.LayoutParams(
+            android.view.WindowManager.LayoutParams.MATCH_PARENT,
+            android.view.WindowManager.LayoutParams.MATCH_PARENT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) 
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY 
+            else 
+                @Suppress("DEPRECATION") android.view.WindowManager.LayoutParams.TYPE_PHONE,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            android.graphics.PixelFormat.TRANSLUCENT
+        )
+        
+        val layout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(android.graphics.Color.parseColor("#E6F44336")) // Red with high alpha
+            gravity = android.view.Gravity.CENTER
+            setPadding(48, 48, 48, 48)
         }
-        startActivity(intent)
+        
+        val title = android.widget.TextView(this).apply {
+            text = "Time's Up!"
+            textSize = 32f
+            setTextColor(android.graphics.Color.WHITE)
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        }
+        
+        val message = android.widget.TextView(this).apply {
+            text = "You've reached your daily limit for $categoryName."
+            textSize = 20f
+            setTextColor(android.graphics.Color.WHITE)
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, 32, 0, 32)
+        }
+        
+        val countdownText = android.widget.TextView(this).apply {
+            textSize = 18f
+            setTextColor(android.graphics.Color.WHITE)
+            setPadding(0, 0, 0, 64)
+        }
+        
+        val button = android.widget.Button(this).apply {
+            text = "Go to Home"
+            setTextColor(android.graphics.Color.RED)
+            setBackgroundColor(android.graphics.Color.WHITE)
+            setOnClickListener {
+                forceUserHome()
+            }
+        }
+        
+        layout.addView(title)
+        layout.addView(message)
+        layout.addView(countdownText)
+        layout.addView(button)
+        
+        overlayView = layout
+        
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                windowManager.addView(layout, params)
+                for (i in 5 downTo 1) {
+                    countdownText.text = "Returning to Home in $i seconds..."
+                    delay(1000)
+                }
+                forceUserHome()
+            } catch (e: Exception) {
+                e.printStackTrace() // In case it gets added twice somehow
+            }
+        }
+    }
+
+    private fun forceUserHome() {
+        overlayView?.let { 
+            try {
+                val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+                windowManager.removeView(it) 
+            } catch (e: Exception) { 
+                e.printStackTrace() 
+            }
+            overlayView = null
+        }
+        val startMain = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        startActivity(startMain)
     }
 
     override fun onDestroy() {

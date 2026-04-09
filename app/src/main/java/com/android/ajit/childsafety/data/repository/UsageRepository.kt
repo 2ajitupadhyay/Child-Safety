@@ -34,7 +34,9 @@ class UsageRepository(private val usageDao: UsageDao) {
     }
 
     suspend fun getTodayTotalUsageForCategory(category: Category): Long {
-        val usageList = getTodayUsageForCategory(category)
-        return usageList.sumOf { it.totalTimeInForegroundMinutes }
+        val today = getCurrentDateString()
+        val usages = usageDao.getUsageForCategory(category.id, today)
+        val totalSeconds = usages.sumOf { it.usedSeconds }
+        return totalSeconds / 60
     }
 }
